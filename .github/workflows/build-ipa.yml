@@ -1,60 +1,5 @@
 
-name: RiceMovies Unsigned IPA
-
-on:
-  workflow_dispatch:
-  push:
-    branches: [main, master]
-
-permissions:
-  contents: read
-
-jobs:
-  build:
-    name: Build Unsigned IPA
-    runs-on: macos-15
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Locate Swift files
-        run: |
-          set -euo pipefail
-
-          find . -name "*.swift" -type f
-
-      - name: Create temporary Xcode project
-        run: |
-          set -euo pipefail
-
-          mkdir -p TempApp
-
-          cat > TempApp/Info.plist <<'EOF'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
-          "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-              <key>CFBundleIdentifier</key>
-              <string>com.ricehub.RiceMovies</string>
-              <key>CFBundleName</key>
-              <string>RiceMovies</string>
-              <key>CFBundleExecutable</key>
-              <string>RiceMovies</string>
-              <key>CFBundlePackageType</key>
-              <string>APPL</string>
-              <key>UILaunchScreen</key>
-              <dict/>
-          </dict>
-          </plist>
-          EOF
-
-          cat > TempApp/Package.swift <<'EOF'
-          // Temporary project source configuration
-          EOF
-
-      - name: Build app
+      - name: Build unsigned app
         run: |
           set -euo pipefail
 
@@ -65,30 +10,12 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
+            PRODUCT_NAME=RiceMovies \
+            TARGET_NAME=RiceMovies \
+            WRAPPER_NAME=RiceMovies.app \
+            FULL_PRODUCT_NAME=RiceMovies.app \
+            EXECUTABLE_NAME=RiceMovies \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_IDENTITY="" \
             build
-
-      - name: Package IPA
-        run: |
-          set -euo pipefail
-
-          APP_PATH="build/Build/Products/Release-iphoneos/RiceMovies.app"
-
-          test -d "$APP_PATH"
-
-          mkdir -p Payload
-          cp -R "$APP_PATH" Payload/RiceMovies.app
-
-          /usr/bin/zip -qry RiceMovies-unsigned.ipa Payload
-
-          test -s RiceMovies-unsigned.ipa
-
-      - name: Upload IPA
-        uses: actions/upload-artifact@v4
-        with:
-          name: RiceMovies-Unsigned-IPA
-          path: RiceMovies-unsigned.ipa
-          if-no-files-found: error
-          retention-days: 14
