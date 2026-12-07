@@ -1,5 +1,63 @@
 
-      - name: Build unsigned app
+name: RiceMovies Unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Repair Xcode project
+        run: |
+          set -euo pipefail
+
+          gem install xcodeproj --no-document
+
+          ruby <<'RUBY'
+          require 'xcodeproj'
+
+          project_path = 'RiceMovies.xcodeproj'
+          project = Xcodeproj::Project.open(project_path)
+
+          target = project.targets.find { |t| t.name == 'RiceMovies' }
+          abort 'ERROR: RiceMovies target not found' unless target
+
+          target.build_configurations.each do |config|
+            config.build_settings['PRODUCT_NAME'] = 'RiceMovies'
+            config.build_settings['WRAPPER_EXTENSION'] = 'app'
+            config.build_settings['EXECUTABLE_NAME'] = 'RiceMovies'
+          end
+
+          product = target.product_reference
+
+          if project.main_group.children.include?(product)
+            project.main_group.children.delete(product)
+          end
+
+          unless project.products_group.children.include?(product)
+            project.products_group.children << product
+          end
+
+          project.save
+          puts 'Xcode project repaired successfully.'
+          RUBY
+
+      - name: Build unsigned iOS app
         run: |
           set -euo pipefail
 
@@ -11,11 +69,36 @@
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             PRODUCT_NAME=RiceMovies \
-            TARGET_NAME=RiceMovies \
-            WRAPPER_NAME=RiceMovies.app \
-            FULL_PRODUCT_NAME=RiceMovies.app \
-            EXECUTABLE_NAME=RiceMovies \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_IDENTITY="" \
             build
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+
+          APP_PATH="$(find build/Build/Products/Release-iphoneos \
+            -maxdepth 1 -type d -name '*.app' -print -quit)"
+
+          if [ -z "$APP_PATH" ]; then
+            echo "ERROR: No .app file was produced."
+            find build/Build/Products -maxdepth 4 -print || true
+            exit 1
+          fi
+
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/RiceMovies.app
+
+          zip -r RiceMovies-unsigned.ipa Payload
+
+          echo "Unsigned IPA created:"
+          ls -lh RiceMovies-unsigned.ipa
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: RiceMovies-Unsigned-IPA
+          path: RiceMovies-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
