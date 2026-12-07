@@ -59,7 +59,7 @@ struct DiscoverView: View {
                     LinearGradient(colors: [.clear, .black.opacity(0.95)], startPoint: .center, endPoint: .bottom)
                     VStack(alignment: .leading, spacing: 10) {
                         Label("TRENDING NOW", systemImage: "flame.fill")
-                            .font(.caption.bold()).foregroundStyle(.riceRed)
+                            .font(.caption.bold()).foregroundStyle(Color.red)
                         Text(featured.displayTitle).font(.system(size: 34, weight: .black, design: .rounded))
                         Text(featured.overview ?? "").font(.subheadline).lineLimit(3).foregroundStyle(.white.opacity(0.85))
                         NavigationLink(value: featured) {
