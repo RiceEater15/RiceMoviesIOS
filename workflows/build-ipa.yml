@@ -158,6 +158,14 @@ jobs:
             exit 1
           fi
 
+          # The logo and app icon must be compiled from Assets.xcassets.
+          if [ ! -f "$APP_PATH/Assets.car" ]; then
+            echo "ERROR: Compiled asset catalog (Assets.car) is missing."
+            echo "The Logo/AppIcon asset catalog was not included in the app target."
+            ls -la "$APP_PATH"
+            exit 1
+          fi
+
           # Set the executable name in Info.plist
           /usr/libexec/PlistBuddy \
             -c "Set :CFBundleExecutable $EXECUTABLE" \

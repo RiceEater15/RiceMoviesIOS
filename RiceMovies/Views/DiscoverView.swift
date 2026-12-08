@@ -34,7 +34,16 @@ struct DiscoverView: View {
         }
         .background(Color.riceBlack.ignoresSafeArea())
         .navigationTitle("RICE MOVIES")
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 8) {
+                    Image("Logo").resizable().scaledToFit().frame(width: 30, height: 30)
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                    Text("RICE MOVIES").font(.headline.weight(.black)).tracking(1.2)
+                }
+            }
+        }
         .searchable(text: $query, prompt: "Titles, people, genres")
         .navigationDestination(for: Movie.self) { MovieDetailView(movie: $0) }
         .task { await load() }
