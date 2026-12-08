@@ -13,50 +13,21 @@ permissions:
 
 jobs:
   build:
+    name: Build Unsigned iOS IPA
     runs-on: macos-15
 
     steps:
+      # 1. Download your repository
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # 2. Show Xcode version
       - name: Show Xcode version
-        run: xcodebuild -version
-
-      - name: Repair Xcode project
         run: |
-          set -euo pipefail
+          xcodebuild -version
+          xcodebuild -list -project RiceMovies.xcodeproj
 
-          gem install xcodeproj --no-document
-
-          ruby <<'RUBY'
-          require 'xcodeproj'
-
-          project_path = 'RiceMovies.xcodeproj'
-          project = Xcodeproj::Project.open(project_path)
-
-          target = project.targets.find { |t| t.name == 'RiceMovies' }
-          abort 'ERROR: RiceMovies target not found' unless target
-
-          target.build_configurations.each do |config|
-            config.build_settings['PRODUCT_NAME'] = 'RiceMovies'
-            config.build_settings['WRAPPER_EXTENSION'] = 'app'
-            config.build_settings['EXECUTABLE_NAME'] = 'RiceMovies'
-          end
-
-          product = target.product_reference
-
-          if project.main_group.children.include?(product)
-            project.main_group.children.delete(product)
-          end
-
-          unless project.products_group.children.include?(product)
-            project.products_group.children << product
-          end
-
-          project.save
-          puts 'Xcode project repaired successfully.'
-          RUBY
-
+      # 3. Apply Swift compatibility fixes
       - name: Apply Swift compatibility fixes
         run: |
           set -euo pipefail
@@ -67,42 +38,72 @@ jobs:
           root = Path("RiceMovies")
 
           if not root.exists():
-              raise SystemExit("ERROR: RiceMovies source folder not found.")
+              raise SystemExit("ERROR: RiceMovies source folder was not found.")
 
           replacements = {
               "content.glassEffect(.regular.interactive(), in: .capsule)":
-              "content.background(.ultraThinMaterial, in: Capsule())",
+                  "content.background(.ultraThinMaterial, in: Capsule())",
 
               ".foregroundStyle(.riceRed)":
-              ".foregroundStyle(Color(red: 0.90, green: 0.12, blue: 0.18))"
+                  ".foregroundStyle(Color(red: 0.90, green: 0.12, blue: 0.18))"
           }
 
           changed = []
 
           for file in root.rglob("*.swift"):
-              original = file.read_text(encoding="utf-8")
+              original = file.read_text()
               updated = original
 
               for old, new in replacements.items():
                   updated = updated.replace(old, new)
 
               if updated != original:
-                  file.write_text(updated, encoding="utf-8")
+                  file.write_text(updated)
                   changed.append(str(file))
 
-          for file in root.rglob("*.swift"):
-              content = file.read_text(encoding="utf-8")
-
-              if "content.glassEffect(" in content:
-                  raise SystemExit(f"Unsupported glassEffect remains in {file}")
-
-              if ".foregroundStyle(.riceRed)" in content:
-                  raise SystemExit(f"Unfixed riceRed style remains in {file}")
-
           print("Swift compatibility fixes completed.")
-          print("Updated files:", changed if changed else "No changes needed.")
+
+          for file in changed:
+              print("Updated:", file)
           PY
 
+      # 4. Repair Xcode project references
+      - name: Repair Xcode project
+        run: |
+          set -euo pipefail
+
+          gem install xcodeproj
+
+          ruby <<'RUBY'
+          require 'xcodeproj'
+
+          project_path = 'RiceMovies.xcodeproj'
+          project = Xcodeproj::Project.open(project_path)
+
+          products_group = project.products_group
+
+          project.targets.each do |target|
+            product = target.product_reference
+            next unless product
+
+            product.name = "#{target.name}.app"
+            product.path = "#{target.name}.app"
+
+            project.groups.each do |group|
+              next if group == products_group
+              group.children.delete(product)
+            end
+
+            unless products_group.children.include?(product)
+              products_group.children << product
+            end
+          end
+
+          project.save
+          puts "Xcode project references repaired."
+          RUBY
+
+      # 5. Build unsigned iOS application
       - name: Build unsigned iOS app
         run: |
           set -euo pipefail
@@ -114,37 +115,101 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
-            PRODUCT_NAME=RiceMovies \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_IDENTITY="" \
+            PRODUCT_NAME=RiceMovies \
+            EXECUTABLE_NAME=RiceMovies \
+            INFOPLIST_KEY_CFBundleExecutable=RiceMovies \
             build
 
+      # 6. Verify and package IPA
       - name: Package unsigned IPA
         run: |
           set -euo pipefail
 
-          APP_PATH="$(find build/Build/Products/Release-iphoneos \
-            -maxdepth 1 -type d -name '*.app' -print -quit)"
+          APP_DIRECTORY="build/Build/Products/Release-iphoneos"
+
+          APP_PATH="$(find "$APP_DIRECTORY" \
+            -maxdepth 1 \
+            -type d \
+            -name '*.app' \
+            -print -quit)"
 
           if [ -z "$APP_PATH" ]; then
-            echo "ERROR: No .app file was produced."
-            find build/Build/Products -maxdepth 4 -print || true
+            echo "ERROR: No compiled .app bundle was found."
+            ls -la "$APP_DIRECTORY"
             exit 1
           fi
 
-          mkdir -p Payload
-          cp -R "$APP_PATH" Payload/RiceMovies.app
+          PLIST="$APP_PATH/Info.plist"
 
-          zip -r RiceMovies-unsigned.ipa Payload
+          if [ ! -f "$PLIST" ]; then
+            echo "ERROR: Info.plist is missing."
+            exit 1
+          fi
 
-          echo "Unsigned IPA created:"
-          ls -lh RiceMovies-unsigned.ipa
+          EXECUTABLE="RiceMovies"
 
+          if [ ! -f "$APP_PATH/$EXECUTABLE" ]; then
+            echo "ERROR: RiceMovies executable was not generated."
+            echo "Contents of app bundle:"
+            ls -la "$APP_PATH"
+            exit 1
+          fi
+
+          # Set the executable name in Info.plist
+          /usr/libexec/PlistBuddy \
+            -c "Set :CFBundleExecutable $EXECUTABLE" \
+            "$PLIST" 2>/dev/null || \
+          /usr/libexec/PlistBuddy \
+            -c "Add :CFBundleExecutable string $EXECUTABLE" \
+            "$PLIST"
+
+          # Ensure this is an application bundle
+          /usr/libexec/PlistBuddy \
+            -c "Set :CFBundlePackageType APPL" \
+            "$PLIST" 2>/dev/null || \
+          /usr/libexec/PlistBuddy \
+            -c "Add :CFBundlePackageType string APPL" \
+            "$PLIST"
+
+          # Verify the executable and plist
+          echo "Checking app executable..."
+          file "$APP_PATH/$EXECUTABLE"
+
+          echo "Checking CFBundleExecutable..."
+          /usr/libexec/PlistBuddy \
+            -c "Print :CFBundleExecutable" \
+            "$PLIST"
+
+          # Create IPA structure
+          rm -rf Payload artifacts
+          mkdir -p Payload artifacts
+
+          APP_NAME="$(basename "$APP_PATH")"
+
+          ditto "$APP_PATH" "Payload/$APP_NAME"
+
+          # Create IPA
+          ditto -c -k --sequesterRsrc --keepParent \
+            Payload \
+            artifacts/RiceMovies-unsigned.ipa
+
+          # Verify IPA exists and is not empty
+          if [ ! -s artifacts/RiceMovies-unsigned.ipa ]; then
+            echo "ERROR: IPA creation failed."
+            exit 1
+          fi
+
+          echo "IPA created successfully:"
+          ls -lh artifacts/RiceMovies-unsigned.ipa
+
+      # 7. Upload IPA to GitHub Actions
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
           name: RiceMovies-Unsigned-IPA
-          path: RiceMovies-unsigned.ipa
+          path: artifacts/RiceMovies-unsigned.ipa
           if-no-files-found: error
           retention-days: 14
