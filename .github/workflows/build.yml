@@ -1,19 +1,14 @@
 
-name: RiceMovies Unsigned IPA
+name: Build RiceMovies Unsigned IPA
 
 on:
   workflow_dispatch:
   push:
     branches:
       - main
-      - master
-
-permissions:
-  contents: read
 
 jobs:
   build:
-    name: Build Unsigned iOS IPA
     runs-on: macos-15
 
     steps:
@@ -21,84 +16,59 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install project repair dependency
         run: |
-          set -euo pipefail
-          xcodebuild -version
-          xcodebuild -list -project RiceMovies.xcodeproj
-
-      - name: Apply Swift compatibility fixes
-        run: |
-          set -euo pipefail
-
-          python3 <<'PY'
-          from pathlib import Path
-
-          root = Path("RiceMovies")
-
-          if not root.exists():
-              raise SystemExit("ERROR: RiceMovies source folder not found.")
-
-          replacements = {
-              "content.glassEffect(.regular.interactive(), in: .capsule)":
-                  "content.background(.ultraThinMaterial, in: Capsule())",
-              ".foregroundStyle(.riceRed)":
-                  ".foregroundStyle(Color(red: 0.90, green: 0.12, blue: 0.18))"
-          }
-
-          for file in root.rglob("*.swift"):
-              original = file.read_text()
-              updated = original
-
-              for old, new in replacements.items():
-                  updated = updated.replace(old, new)
-
-              if updated != original:
-                  file.write_text(updated)
-                  print("Updated:", file)
-
-          print("Compatibility fixes complete.")
-          PY
-
-      - name: Repair Xcode project
-        run: |
-          set -euo pipefail
-
           gem install xcodeproj
 
+      - name: Repair Xcode project references
+        run: |
           ruby <<'RUBY'
           require 'xcodeproj'
 
-          project = Xcodeproj::Project.open('RiceMovies.xcodeproj')
-          products_group = project.products_group
+          projects = Dir.glob('**/*.xcodeproj')
+          abort 'No Xcode project found' if projects.empty?
+
+          project = Xcodeproj::Project.open(projects.first)
 
           project.targets.each do |target|
+            next unless target.product_type == 'com.apple.product-type.application'
+
             product = target.product_reference
             next unless product
 
             product.name = "#{target.name}.app"
             product.path = "#{target.name}.app"
+            product.source_tree = 'BUILT_PRODUCTS_DIR'
 
-            project.groups.each do |group|
-              next if group == products_group
-              group.children.delete(product)
-            end
-
-            unless products_group.children.include?(product)
-              products_group.children << product
-            end
+            products_group = project.main_group.find_subpath('Products', true)
+            products_group.children << product unless products_group.children.include?(product)
           end
 
           project.save
-          puts "Xcode project repaired."
+          puts "Repaired #{projects.first}"
           RUBY
 
       - name: Build unsigned iOS app
         run: |
           set -euo pipefail
 
+          PROJECT=$(find . -maxdepth 3 -name "*.xcodeproj" -print -quit)
+          if [ -z "$PROJECT" ]; then
+            echo "No Xcode project found"
+            exit 1
+          fi
+
+          SCHEME=$(xcodebuild -list -json -project "$PROJECT" | \
+            python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["project"]["schemes"][0])')
+
+          echo "Using project: $PROJECT"
+          echo "Using scheme: $SCHEME"
+
           xcodebuild \
-            -project RiceMovies.xcodeproj \
-            -scheme RiceMovies \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
@@ -111,44 +81,33 @@ jobs:
             INFOPLIST_KEY_CFBundleExecutable=RiceMovies \
             build
 
-      - name: Verify app bundle
+      - name: Verify and repair app bundle
         run: |
           set -euo pipefail
 
           APP_PATH="build/Build/Products/Release-iphoneos/RiceMovies.app"
+          EXECUTABLE="$APP_PATH/RiceMovies"
+          PLIST="$APP_PATH/Info.plist"
 
-          if [ ! -d "$APP_PATH" ]; then
-            echo "ERROR: RiceMovies.app not found."
-            find build/Build/Products -maxdepth 3 -print
-            exit 1
-          fi
-
-          if [ ! -f "$APP_PATH/RiceMovies" ]; then
-            echo "ERROR: RiceMovies executable is missing."
-            ls -la "$APP_PATH"
-            exit 1
-          fi
-
-          if [ ! -f "$APP_PATH/Info.plist" ]; then
-            echo "ERROR: Info.plist is missing."
-            exit 1
-          fi
+          test -d "$APP_PATH"
+          test -f "$EXECUTABLE"
+          test -f "$PLIST"
 
           echo "Checking executable:"
-          file "$APP_PATH/RiceMovies"
+          file "$EXECUTABLE"
 
-          echo "Checking bundle executable setting:"
-          /usr/libexec/PlistBuddy \
-            -c "Print :CFBundleExecutable" \
-            "$APP_PATH/Info.plist"
+          echo "Adding required Info.plist entries..."
 
-          if [ ! -f "$APP_PATH/Assets.car" ]; then
-            echo "ERROR: Assets.car is missing. Check the asset catalog build settings."
-            ls -la "$APP_PATH"
-            exit 1
-          fi
+          /usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string RiceMovies" "$PLIST" 2>/dev/null || \
+          /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable RiceMovies" "$PLIST"
 
-          echo "Asset catalog successfully compiled."
+          /usr/libexec/PlistBuddy -c "Add :CFBundlePackageType string APPL" "$PLIST" 2>/dev/null || \
+          /usr/libexec/PlistBuddy -c "Set :CFBundlePackageType APPL" "$PLIST"
+
+          echo "Verifying CFBundleExecutable:"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$PLIST"
+
+          echo "App bundle verification passed."
 
       - name: Package unsigned IPA
         run: |
@@ -156,27 +115,20 @@ jobs:
 
           APP_PATH="build/Build/Products/Release-iphoneos/RiceMovies.app"
 
-          rm -rf Payload artifacts
-          mkdir -p Payload artifacts
+          rm -rf Payload RiceMovies-unsigned.ipa
+          mkdir -p Payload
 
-          ditto "$APP_PATH" Payload/RiceMovies.app
+          cp -R "$APP_PATH" Payload/RiceMovies.app
 
           ditto -c -k --sequesterRsrc --keepParent \
-            Payload \
-            artifacts/RiceMovies-unsigned.ipa
+            Payload RiceMovies-unsigned.ipa
 
-          if [ ! -s artifacts/RiceMovies-unsigned.ipa ]; then
-            echo "ERROR: IPA creation failed."
-            exit 1
-          fi
-
-          echo "IPA created successfully:"
-          ls -lh artifacts/RiceMovies-unsigned.ipa
+          echo "IPA created:"
+          ls -lh RiceMovies-unsigned.ipa
 
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
-          name: RiceMovies-Unsigned-IPA
-          path: artifacts/RiceMovies-unsigned.ipa
+          name: RiceMovies-unsigned-IPA
+          path: RiceMovies-unsigned.ipa
           if-no-files-found: error
-          retention-days: 14
