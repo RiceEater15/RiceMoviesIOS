@@ -19,8 +19,7 @@ jobs:
         run: xcodebuild -version
 
       - name: Install project repair dependency
-        run: |
-          gem install xcodeproj
+        run: gem install xcodeproj
 
       - name: Repair Xcode project references
         run: |
@@ -55,6 +54,7 @@ jobs:
           set -euo pipefail
 
           PROJECT=$(find . -maxdepth 3 -name "*.xcodeproj" -print -quit)
+
           if [ -z "$PROJECT" ]; then
             echo "No Xcode project found"
             exit 1
@@ -96,7 +96,7 @@ jobs:
           echo "Checking executable:"
           file "$EXECUTABLE"
 
-          echo "Adding required Info.plist entries..."
+          echo "Repairing Info.plist entries..."
 
           /usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string RiceMovies" "$PLIST" 2>/dev/null || \
           /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable RiceMovies" "$PLIST"
@@ -104,10 +104,35 @@ jobs:
           /usr/libexec/PlistBuddy -c "Add :CFBundlePackageType string APPL" "$PLIST" 2>/dev/null || \
           /usr/libexec/PlistBuddy -c "Set :CFBundlePackageType APPL" "$PLIST"
 
-          echo "Verifying CFBundleExecutable:"
+          echo "CFBundleExecutable:"
           /usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$PLIST"
 
-          echo "App bundle verification passed."
+          echo "Bundle verification passed."
+
+      - name: Inspect built app before packaging
+        run: |
+          set -euo pipefail
+
+          APP_PATH="build/Build/Products/Release-iphoneos/RiceMovies.app"
+
+          echo "App bundle size:"
+          du -sh "$APP_PATH"
+
+          echo "App bundle files:"
+          find "$APP_PATH" -maxdepth 4 -type f -exec ls -lh {} \;
+
+          echo "Executable size:"
+          ls -lh "$APP_PATH/RiceMovies"
+
+          echo "Checking Assets.car:"
+          if [ -f "$APP_PATH/Assets.car" ]; then
+            ls -lh "$APP_PATH/Assets.car"
+          else
+            echo "WARNING: Assets.car is missing"
+          fi
+
+          echo "Checking app resources:"
+          find "$APP_PATH" -type f | sort
 
       - name: Package unsigned IPA
         run: |
@@ -125,6 +150,27 @@ jobs:
 
           echo "IPA created:"
           ls -lh RiceMovies-unsigned.ipa
+
+      - name: Inspect final IPA
+        run: |
+          set -euo pipefail
+
+          echo "Final IPA size:"
+          du -h RiceMovies-unsigned.ipa
+
+          echo "IPA archive contents:"
+          unzip -l RiceMovies-unsigned.ipa
+
+          echo "Checking packaged executable:"
+          test -f Payload/RiceMovies.app/RiceMovies
+          file Payload/RiceMovies.app/RiceMovies
+
+          echo "Checking packaged Info.plist:"
+          /usr/libexec/PlistBuddy \
+            -c "Print :CFBundleExecutable" \
+            Payload/RiceMovies.app/Info.plist
+
+          echo "Final inspection complete."
 
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
