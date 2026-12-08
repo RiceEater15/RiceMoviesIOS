@@ -57,6 +57,52 @@ jobs:
           puts 'Xcode project repaired successfully.'
           RUBY
 
+      - name: Apply Swift compatibility fixes
+        run: |
+          set -euo pipefail
+
+          python3 <<'PY'
+          from pathlib import Path
+
+          root = Path("RiceMovies")
+
+          if not root.exists():
+              raise SystemExit("ERROR: RiceMovies source folder not found.")
+
+          replacements = {
+              "content.glassEffect(.regular.interactive(), in: .capsule)":
+              "content.background(.ultraThinMaterial, in: Capsule())",
+
+              ".foregroundStyle(.riceRed)":
+              ".foregroundStyle(Color(red: 0.90, green: 0.12, blue: 0.18))"
+          }
+
+          changed = []
+
+          for file in root.rglob("*.swift"):
+              original = file.read_text(encoding="utf-8")
+              updated = original
+
+              for old, new in replacements.items():
+                  updated = updated.replace(old, new)
+
+              if updated != original:
+                  file.write_text(updated, encoding="utf-8")
+                  changed.append(str(file))
+
+          for file in root.rglob("*.swift"):
+              content = file.read_text(encoding="utf-8")
+
+              if "content.glassEffect(" in content:
+                  raise SystemExit(f"Unsupported glassEffect remains in {file}")
+
+              if ".foregroundStyle(.riceRed)" in content:
+                  raise SystemExit(f"Unfixed riceRed style remains in {file}")
+
+          print("Swift compatibility fixes completed.")
+          print("Updated files:", changed if changed else "No changes needed.")
+          PY
+
       - name: Build unsigned iOS app
         run: |
           set -euo pipefail
